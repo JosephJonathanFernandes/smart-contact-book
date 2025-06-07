@@ -1,0 +1,19 @@
+# Ignore compiled binaries
+*.exe
+*.out
+*.o
+contact-book
+
+# Ignore data files (contacts, password, temp)
+contacts.dat
+undo.dat
+
+
+# Ignore CSV exports
+contacts.csv
+
+# Ignore editor/IDE files
+.vscode/
+*.swp
+*.swo
+*.log
