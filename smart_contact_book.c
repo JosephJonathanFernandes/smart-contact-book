@@ -1,3 +1,4 @@
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -8,6 +9,9 @@
 #define MAX_EMAIL 50
 #define MAX_GROUP 20
 #define MAX_DOB 11
+#define PASSWORD_ENV_VAR "SMART_CONTACT_BOOK_PASSWORD"
+#define CONTACTS_FILE "contacts.dat"
+#define UNDO_FILE "undo.dat"
 
 typedef struct {
     char name[MAX_NAME];
@@ -29,6 +33,13 @@ void viewByGroup();
 void viewFavorites();
 void birthdayReminders();
 void menu();
+static void promptLine(const char *label, char *buffer, size_t size);
+static Contact *loadContacts(size_t *count);
+static int persistContacts(const Contact *contacts, size_t count, const char *path, int overwrite);
+static void sortContacts(Contact *contacts, size_t count);
+static int readFavoriteFlag();
+static void printContact(const Contact *c);
+static void printError(const char *context);
 
 int main() {
     menu();
@@ -36,20 +47,18 @@ int main() {
 }
 
 void addContact() {
-    FILE *file = fopen("contacts.dat", "ab");
-    if (!file) return;
+    Contact c = {0};
+    promptLine("Enter Name", c.name, sizeof(c.name));
+    promptLine("Enter Phone", c.phone, sizeof(c.phone));
+    promptLine("Enter Email", c.email, sizeof(c.email));
+    promptLine("Enter Group", c.group, sizeof(c.group));
+    promptLine("Enter DOB (DD/MM/YYYY)", c.dob, sizeof(c.dob));
+    c.favorite = readFavoriteFlag();
 
-    Contact c;
-    printf("Enter Name: "); fgets(c.name, MAX_NAME, stdin); c.name[strcspn(c.name, "\n")] = 0;
-    printf("Enter Phone: "); fgets(c.phone, MAX_PHONE, stdin); c.phone[strcspn(c.phone, "\n")] = 0;
-    printf("Enter Email: "); fgets(c.email, MAX_EMAIL, stdin); c.email[strcspn(c.email, "\n")] = 0;
-    printf("Enter Group: "); fgets(c.group, MAX_GROUP, stdin); c.group[strcspn(c.group, "\n")] = 0;
-    printf("Enter DOB (DD/MM/YYYY): "); fgets(c.dob, MAX_DOB, stdin); c.dob[strcspn(c.dob, "\n")] = 0;
-    printf("Mark as Favorite (1-Yes, 0-No): "); scanf("%d", &c.favorite); getchar();
-
-    fwrite(&c, sizeof(Contact), 1, file);
-    fclose(file);
-    printf("Contact added!\n");
+    if (!persistContacts(&c, 1, CONTACTS_FILE, 0))
+        printError("saving contact");
+    else
+        printf("Contact added!\n");
 }
 
 int compare(const void *a, const void *b) {
@@ -57,189 +66,266 @@ int compare(const void *a, const void *b) {
 }
 
 void displayContacts() {
-    FILE *file = fopen("contacts.dat", "rb");
-    if (!file) return;
-    Contact contacts[100];
-    int count = 0;
-
-    while (fread(&contacts[count], sizeof(Contact), 1, file)) count++;
-    fclose(file);
-
-    qsort(contacts, count, sizeof(Contact), compare);
-
-    printf("\n--- All Contacts ---\n");
-    for (int i = 0; i < count; i++) {
-        printf("%s %s\nPhone: %s\nEmail: %s\nGroup: %s\nDOB: %s\n\n",
-            contacts[i].favorite ? "⭐" : "  ", contacts[i].name,
-            contacts[i].phone, contacts[i].email,
-            contacts[i].group, contacts[i].dob);
+    size_t count = 0;
+    Contact *contacts = (Contact*)loadContacts(&count);
+    if (!contacts) {
+        printf("No contacts to display.\n");
+        return;
     }
+
+    sortContacts(contacts, count);
+    printf("\n--- All Contacts ---\n");
+    for (size_t i = 0; i < count; i++) printContact(&contacts[i]);
+    free(contacts);
 }
 
 void searchContact() {
-    FILE *file = fopen("contacts.dat", "rb");
-    if (!file) return;
+    size_t count = 0;
+    Contact *contacts = (Contact*)loadContacts(&count);
+    if (!contacts) {
+        printf("No contacts to search.\n");
+        return;
+    }
 
     int option;
-    char query[50];
-    Contact c;
-    int found = 0;
-
     printf("Search by: 1.Name 2.Phone 3.Email: ");
-    scanf("%d", &option); getchar();
+    if (scanf("%d", &option) != 1) {
+        printf("Invalid choice.\n");
+        while (getchar() != '\n');
+        free(contacts);
+        return;
+    }
+    getchar();
 
-    printf("Enter search text: ");
-    fgets(query, 50, stdin); query[strcspn(query, "\n")] = 0;
+    char query[MAX_NAME];
+    promptLine("Enter search text", query, sizeof(query));
 
-    while (fread(&c, sizeof(Contact), 1, file)) {
-        if ((option == 1 && strcmp(c.name, query) == 0) ||
-            (option == 2 && strcmp(c.phone, query) == 0) ||
-            (option == 3 && strcmp(c.email, query) == 0)) {
-            printf("\nContact Found:\nName: %s\nPhone: %s\nEmail: %s\nGroup: %s\nDOB: %s\n",
-                   c.name, c.phone, c.email, c.group, c.dob);
-            found = 1; break;
+    int found = 0;
+    for (size_t i = 0; i < count; i++) {
+        int match = 0;
+        if (option == 1) match = strcmp(contacts[i].name, query) == 0;
+        if (option == 2) match = strcmp(contacts[i].phone, query) == 0;
+        if (option == 3) match = strcmp(contacts[i].email, query) == 0;
+        if (match) {
+            printf("\nContact Found:\n");
+            printContact(&contacts[i]);
+            found = 1;
+            break;
         }
     }
 
     if (!found) printf("Not found.\n");
-    fclose(file);
+    free(contacts);
 }
 
 void deleteContact() {
-    FILE *file = fopen("contacts.dat", "rb");
-    FILE *temp = fopen("temp.dat", "wb");
-    FILE *undo = fopen("undo.dat", "wb");
-    if (!file || !temp || !undo) return;
-
-    char name[MAX_NAME];
-    printf("Enter Name to Delete: ");
-    fgets(name, MAX_NAME, stdin); name[strcspn(name, "\n")] = 0;
-
-    Contact c;
-    int found = 0;
-    while (fread(&c, sizeof(Contact), 1, file)) {
-        if (strcmp(c.name, name) != 0)
-            fwrite(&c, sizeof(Contact), 1, temp);
-        else {
-            fwrite(&c, sizeof(Contact), 1, undo);
-            found = 1;
-        }
+    size_t count = 0;
+    Contact *contacts = (Contact*)loadContacts(&count);
+    if (!contacts) {
+        printf("No contacts to delete.\n");
+        return;
     }
 
-    fclose(file); fclose(temp); fclose(undo);
-    remove("contacts.dat"); rename("temp.dat", "contacts.dat");
-    printf(found ? "Deleted.\n" : "Not found.\n");
+    char target[MAX_NAME];
+    promptLine("Enter Name to Delete", target, sizeof(target));
+
+    size_t newCount = 0;
+    Contact removed = {0};
+    int found = 0;
+    for (size_t i = 0; i < count; i++) {
+        if (!found && strcmp(contacts[i].name, target) == 0) {
+            removed = contacts[i];
+            found = 1;
+            continue;
+        }
+        contacts[newCount++] = contacts[i];
+    }
+
+    if (!found) {
+        printf("Not found.\n");
+        free(contacts);
+        return;
+    }
+
+    if (!persistContacts(&removed, 1, UNDO_FILE, 1))
+        printError("saving undo record");
+    if (!persistContacts(contacts, newCount, CONTACTS_FILE, 1))
+        printError("updating contacts file");
+    else
+        printf("Deleted.\n");
+
+    free(contacts);
 }
 
 void undoDelete() {
-    FILE *undo = fopen("undo.dat", "rb");
-    FILE *file = fopen("contacts.dat", "ab");
-    if (!undo || !file) return;
+    size_t count = 0;
+    Contact *contacts = (Contact*)loadContacts(&count);
+    FILE *undo = fopen(UNDO_FILE, "rb");
+    if (!undo) {
+        printf("No undo snapshot available.\n");
+        free(contacts);
+        return;
+    }
 
-    Contact c;
-    if (fread(&c, sizeof(Contact), 1, undo)) {
-        fwrite(&c, sizeof(Contact), 1, file);
+    Contact restored = {0};
+    int hasUndo = fread(&restored, sizeof(Contact), 1, undo) == 1;
+    fclose(undo);
+
+    if (!hasUndo) {
+        printf("Nothing to undo.\n");
+        free(contacts);
+        return;
+    }
+
+    Contact *merged = realloc(contacts, (count + 1) * sizeof(Contact));
+    if (!merged) {
+        printError("expanding contact list");
+        free(contacts);
+        return;
+    }
+
+    merged[count++] = restored;
+    if (!persistContacts(merged, count, CONTACTS_FILE, 1))
+        printError("restoring contact");
+    else
         printf("Undo successful.\n");
-    } else printf("Nothing to undo.\n");
-    fclose(undo); fclose(file);
+
+    free(merged);
 }
 
 void updateContact() {
-    FILE *file = fopen("contacts.dat", "rb");
-    FILE *temp = fopen("temp.dat", "wb");
-    if (!file || !temp) return;
-
-    char name[MAX_NAME];
-    printf("Enter Name to Update: ");
-    fgets(name, MAX_NAME, stdin); name[strcspn(name, "\n")] = 0;
-
-    Contact c;
-    int found = 0;
-    while (fread(&c, sizeof(Contact), 1, file)) {
-        if (strcmp(c.name, name) == 0) {
-            printf("Enter New Phone: "); fgets(c.phone, MAX_PHONE, stdin); c.phone[strcspn(c.phone, "\n")] = 0;
-            printf("Enter New Email: "); fgets(c.email, MAX_EMAIL, stdin); c.email[strcspn(c.email, "\n")] = 0;
-            printf("Update Favorite (1-Yes, 0-No): "); scanf("%d", &c.favorite); getchar();
-            found = 1;
-        }
-        fwrite(&c, sizeof(Contact), 1, temp);
+    size_t count = 0;
+    Contact *contacts = (Contact*)loadContacts(&count);
+    if (!contacts) {
+        printf("No contacts to update.\n");
+        return;
     }
-    fclose(file); fclose(temp);
-    remove("contacts.dat"); rename("temp.dat", "contacts.dat");
-    printf(found ? "Updated.\n" : "Not found.\n");
+
+    char target[MAX_NAME];
+    promptLine("Enter Name to Update", target, sizeof(target));
+
+    int found = 0;
+    for (size_t i = 0; i < count; i++) {
+        if (strcmp(contacts[i].name, target) == 0) {
+            promptLine("Enter New Phone", contacts[i].phone, sizeof(contacts[i].phone));
+            promptLine("Enter New Email", contacts[i].email, sizeof(contacts[i].email));
+            contacts[i].favorite = readFavoriteFlag();
+            found = 1;
+            break;
+        }
+    }
+
+    if (!found) {
+        printf("Not found.\n");
+        free(contacts);
+        return;
+    }
+
+    if (!persistContacts(contacts, count, CONTACTS_FILE, 1))
+        printError("writing updated file");
+    else
+        printf("Updated.\n");
+
+    free(contacts);
 }
 
 void exportToCSV() {
-    FILE *file = fopen("contacts.dat", "rb");
+    size_t count = 0;
+    Contact *contacts = (Contact*)loadContacts(&count);
+    if (!contacts) {
+        printf("No contacts to export.\n");
+        return;
+    }
+
     FILE *csv = fopen("contacts.csv", "w");
-    if (!file || !csv) return;
+    if (!csv) {
+        printError("opening CSV");
+        free(contacts);
+        return;
+    }
 
     fprintf(csv, "Name,Phone,Email,Group,DOB,Favorite\n");
-    Contact c;
-    while (fread(&c, sizeof(Contact), 1, file)) {
-        fprintf(csv, "%s,%s,%s,%s,%s,%d\n", c.name, c.phone, c.email, c.group, c.dob, c.favorite);
+    for (size_t i = 0; i < count; i++) {
+        fprintf(csv, "%s,%s,%s,%s,%s,%d\n", contacts[i].name, contacts[i].phone,
+                                           contacts[i].email, contacts[i].group,
+                                           contacts[i].dob, contacts[i].favorite);
     }
-    fclose(file); fclose(csv);
+    fclose(csv);
+    free(contacts);
     printf("Exported to contacts.csv\n");
 }
 
 void viewByGroup() {
-    FILE *file = fopen("contacts.dat", "rb");
-    if (!file) return;
-
-    char grp[MAX_GROUP];
-    printf("Enter Group: ");
-    fgets(grp, MAX_GROUP, stdin); grp[strcspn(grp, "\n")] = 0;
-
-    Contact c;
-    while (fread(&c, sizeof(Contact), 1, file)) {
-        if (strcmp(c.group, grp) == 0) {
-            printf("Name: %s\nPhone: %s\nEmail: %s\nDOB: %s\n\n",
-                   c.name, c.phone, c.email, c.dob);
-        }
+    size_t count = 0;
+    Contact *contacts = (Contact*)loadContacts(&count);
+    if (!contacts) {
+        printf("No contacts to view.\n");
+        return;
     }
-    fclose(file);
+
+    char target[MAX_GROUP];
+    promptLine("Enter Group", target, sizeof(target));
+
+    for (size_t i = 0; i < count; i++) {
+        if (strcmp(contacts[i].group, target) == 0)
+            printContact(&contacts[i]);
+    }
+    free(contacts);
 }
 
 void viewFavorites() {
-    FILE *file = fopen("contacts.dat", "rb");
-    if (!file) return;
-    Contact c;
-    while (fread(&c, sizeof(Contact), 1, file)) {
-        if (c.favorite)
-            printf("⭐ %s - %s\n", c.name, c.phone);
+    size_t count = 0;
+    Contact *contacts = (Contact*)loadContacts(&count);
+    if (!contacts) {
+        printf("No contacts to show.\n");
+        return;
     }
-    fclose(file);
+
+    for (size_t i = 0; i < count; i++) {
+        if (contacts[i].favorite)
+            printf("⭐ %s - %s\n", contacts[i].name, contacts[i].phone);
+    }
+    free(contacts);
 }
 
 void birthdayReminders() {
-    FILE *file = fopen("contacts.dat", "rb");
-    if (!file) return;
+    size_t count = 0;
+    Contact *contacts = (Contact*)loadContacts(&count);
+    if (!contacts) {
+        printf("No contacts to inspect.\n");
+        return;
+    }
 
     time_t t = time(NULL);
     struct tm *now = localtime(&t);
     char today[6]; // DD/MM
     sprintf(today, "%02d/%02d", now->tm_mday, now->tm_mon + 1);
 
-    Contact c;
     int found = 0;
-    while (fread(&c, sizeof(Contact), 1, file)) {
-        if (strncmp(c.dob, today, 5) == 0) {
-            printf("🎂 %s - Birthday Today!\n", c.name);
+    for (size_t i = 0; i < count; i++) {
+        if (strncmp(contacts[i].dob, today, 5) == 0) {
+            printf("🎂 %s - Birthday Today!\n", contacts[i].name);
             found = 1;
         }
     }
     if (!found) printf("No birthdays today.\n");
-    fclose(file);
+    free(contacts);
 }
 
 void menu() {
     int choice;
     char password[20];
-    printf("Enter Password (default: admin123): ");
+    printf("Enter Password: ");
     fgets(password, sizeof(password), stdin);
     password[strcspn(password, "\n")] = 0;
-    if (strcmp(password, "admin123") != 0) {
+    const char *expected = getenv(PASSWORD_ENV_VAR);
+    if (!expected || strlen(expected) == 0) {
+        fprintf(stderr, "Environment variable %s is not set.\n", PASSWORD_ENV_VAR);
+        fprintf(stderr, "Set the variable before running the application.\n");
+        return;
+    }
+
+    if (strcmp(password, expected) != 0) {
         printf("Access Denied.\n");
         return;
     }
@@ -265,4 +351,95 @@ void menu() {
             default: printf("Invalid choice!\n");
         }
     } while (choice != 11);
+}
+
+static void promptLine(const char *label, char *buffer, size_t size) {
+    if (size == 0 || !label) return;
+    printf("%s: ", label);
+    if (fgets(buffer, size, stdin))
+        buffer[strcspn(buffer, "\n")] = '\0';
+    else if (size > 0)
+        buffer[0] = '\0';
+}
+
+static Contact *loadContacts(size_t *count) {
+    if (!count) return NULL;
+    *count = 0;
+    FILE *file = fopen(CONTACTS_FILE, "rb");
+    if (!file) return NULL;
+
+    size_t capacity = 8;
+    Contact *contacts = malloc(capacity * sizeof(Contact));
+    if (!contacts) {
+        printError("allocating contacts");
+        fclose(file);
+        return NULL;
+    }
+
+    Contact temp;
+    while (fread(&temp, sizeof(Contact), 1, file) == 1) {
+        if (*count == capacity) {
+            capacity *= 2;
+            Contact *next = realloc(contacts, capacity * sizeof(Contact));
+            if (!next) {
+                printError("resizing contacts");
+                free(contacts);
+                fclose(file);
+                return NULL;
+            }
+            contacts = next;
+        }
+        contacts[(*count)++] = temp;
+    }
+    fclose(file);
+
+    if (*count == 0) {
+        free(contacts);
+        contacts = NULL;
+    }
+    return contacts;
+}
+
+static int persistContacts(const Contact *contacts, size_t count, const char *path, int overwrite) {
+    const char *mode = overwrite ? "wb" : "ab";
+    FILE *file = fopen(path, mode);
+    if (!file) return 0;
+
+    if (count > 0 && fwrite(contacts, sizeof(Contact), count, file) != count) {
+        fclose(file);
+        return 0;
+    }
+
+    fclose(file);
+    return 1;
+}
+
+static void sortContacts(Contact *contacts, size_t count) {
+    if (!contacts || count < 2) return;
+    qsort(contacts, count, sizeof(Contact), compare);
+}
+
+static int readFavoriteFlag() {
+    char buffer[4];
+    int flag = -1;
+    do {
+        promptLine("Mark as Favorite (1=Yes, 0=No)", buffer, sizeof(buffer));
+        if (sscanf(buffer, "%d", &flag) == 1 && (flag == 0 || flag == 1))
+            return flag;
+        printf("Please enter 0 or 1.\n");
+    } while (1);
+}
+
+static void printContact(const Contact *c) {
+    if (!c) return;
+    printf("%s %s\nPhone: %s\nEmail: %s\nGroup: %s\nDOB: %s\n\n",
+           c->favorite ? "⭐" : "  ", c->name,
+           c->phone, c->email,
+           c->group, c->dob);
+}
+
+static void printError(const char *context) {
+    if (!context) return;
+    int err = errno;
+    fprintf(stderr, "Error %s: %s\n", context, strerror(err));
 }

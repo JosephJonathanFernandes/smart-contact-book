@@ -1,19 +1,39 @@
-# Ignore compiled binaries
+# Build artifacts and executables
 *.exe
-*.out
+*.obj
 *.o
+*.lib
+*.a
+*.so
+*.dll
+*.dylib
+*.out
+*.log
 contact-book
 
-# Ignore data files (contacts, password, temp)
+# Application runtime data files - NEVER COMMIT THESE
+contacts.csv
 contacts.dat
 undo.dat
+temp.dat
+*.dat
+*.csv
 
-
-# Ignore CSV exports
-contacts.csv
-
-# Ignore editor/IDE files
+# Editor and IDE files
 .vscode/
+.idea/
+*.code-workspace
 *.swp
 *.swo
-*.log
+*~
+.DS_Store
+
+# Compiler and build system files
+*.d
+*.dSYM/
+compile_commands.json
+
+# Temporary files
+*.tmp
+*.bak
+*.backup
