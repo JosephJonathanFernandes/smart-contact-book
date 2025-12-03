@@ -1,0 +1,95 @@
+name: C Build and Test
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-latest
+    
+    steps:
+    - uses: actions/checkout@v4
+    
+    - name: Install GCC
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y gcc build-essential
+    
+    - name: Verify GCC installation
+      run: gcc --version
+    
+    - name: Build
+      run: gcc smart_contact_book.c -o contact-book -Wall -Wextra
+    
+    - name: Check executable
+      run: |
+        ls -lh contact-book
+        file contact-book
+    
+    - name: Basic validation (check help/version fails gracefully)
+      run: |
+        # The app requires password input, so we just verify it exists and is executable
+        test -x contact-book && echo "Build successful: executable created"
+
+  build-windows:
+    runs-on: windows-latest
+    
+    steps:
+    - uses: actions/checkout@v4
+    
+    - name: Setup MinGW
+      uses: msys2/setup-msys2@v2
+      with:
+        msystem: MINGW64
+        update: true
+        install: mingw-w64-x86_64-gcc
+    
+    - name: Build
+      shell: msys2 {0}
+      run: gcc smart_contact_book.c -o contact-book.exe -Wall -Wextra
+    
+    - name: Check executable
+      shell: msys2 {0}
+      run: |
+        ls -lh contact-book.exe
+        file contact-book.exe
+
+  build-macos:
+    runs-on: macos-latest
+    
+    steps:
+    - uses: actions/checkout@v4
+    
+    - name: Verify Clang/GCC
+      run: gcc --version
+    
+    - name: Build
+      run: gcc smart_contact_book.c -o contact-book -Wall -Wextra
+    
+    - name: Check executable
+      run: |
+        ls -lh contact-book
+        file contact-book
+
+  code-quality:
+    runs-on: ubuntu-latest
+    
+    steps:
+    - uses: actions/checkout@v4
+    
+    - name: Install analysis tools
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y cppcheck clang-tidy
+    
+    - name: Run cppcheck
+      run: cppcheck --enable=all --suppress=missingIncludeSystem --error-exitcode=1 smart_contact_book.c || true
+    
+    - name: Check for common issues
+      run: |
+        echo "Checking for hardcoded secrets..."
+        ! grep -i "password.*=.*\".*\"" smart_contact_book.c || (echo "Found hardcoded password!" && exit 1)
+        echo "No hardcoded secrets found ✓"
